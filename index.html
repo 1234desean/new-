@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Life Simulator – Live Action Stream (Robust)</title>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --good:#2ea043; --warn:#d29922; --bad:#f85149 }
+    * { box-sizing: border-box }
+    html, body { margin:0; padding:0; height:100%; background:var(--bg); color:var(--text); font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica Neue, Arial }
+    #app { display:flex; flex-direction:column; min-height:100vh }
+
+    header { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border); background:#0f141a; position:sticky; top:0; z-index:5 }
+    .brand { display:flex; flex-direction:column }
+    .brand .title { font-weight:700 }
+    .brand .sub { color:var(--muted); font-size:12px }
+    .controls { display:flex; gap:8px; justify-content:center; align-items:center; flex-wrap:wrap }
+    button, select { background:var(--panel); color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:6px; cursor:pointer }
+    button:hover { border-color: var(--accent) }
+    .clock { justify-self:end; color:var(--muted); font-size:12px }
+
+    main { display:grid; grid-template-columns: 1fr 360px 420px; gap:12px; padding:12px; flex:1; min-height:0 }
+    .card { display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--border); border-radius:10px; overflow:hidden; min-height:0 }
+    .card h3 { margin:0; padding:10px 12px; border-bottom:1px solid var(--border); font-size:14px }
+    .content { padding:10px; overflow:auto; min-height:0; flex:1 }
+
+    /* Map */
+    #mapWrap { display:flex; flex-direction:column; gap:8px }
+    #map { width:100%; aspect-ratio: 20/12; background:#0b0f14; border:1px solid var(--border); border-radius:8px }
+    .legend { display:flex; gap:10px; color:var(--muted); font-size:12px; flex-wrap:wrap }
+    .dot { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; border:1px solid var(--border) }
+    .grass { background:#1a3f28 }
+    .water { background:#0e2e52 }
+    .forest { background:#114126 }
+    .mount { background:#58606b }
+
+    /* Lists */
+    ul.simple { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px }
+    .item { display:flex; justify-content:space-between; align-items:center; background:#0f141a; border:1px solid var(--border); border-radius:8px; padding:6px }
+    .item .meta { color:var(--muted); font-size:12px }
+    .log { white-space: pre-wrap }
+
+    .hint { color:var(--muted); font-size:12px; margin-top:6px }
+    .ok { color: var(--good) }
+    .warn { color: var(--warn) }
+    .bad { color: var(--bad) }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <span class="title">Life Simulator</span>
+        <span class="sub">Robust live action every 5 seconds • Canvas map • Auto‑select</span>
+      </div>
+      <div class="controls">
+        <button id="btnAdd">Add Human</button>
+        <button id="btnStart">Start Live Action</button>
+        <button id="btnStop" disabled>Stop</button>
+        <button id="btnStep">Step (5s)</button>
+        <button id="btnClear">Clear Timeline</button>
+        <select id="selHuman" title="Select human"></select>
+      </div>
+      <div id="clock" class="clock">--:--</div>
+    </header>
+
+    <main>
+      <section class="card">
+        <h3>World Map</h3>
+        <div class="content" id="mapWrap">
+          <canvas id="map"></canvas>
+          <div class="legend">
+            <span><span class="dot grass"></span>Grass</span>
+            <span><span class="dot water"></span>Water</span>
+            <span><span class="dot forest"></span>Forest</span>
+            <span><span class="dot mount"></span>Mountain</span>
+            <span><span class="dot" style="background:var(--accent)"></span>Human</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Humans</h3>
+        <div class="content">
+          <ul id="humans" class="simple"></ul>
+          <h3>Selected Human – Story Log</h3>
+          <div id="story" class="log hint">Waiting for events…</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Timeline</h3>
+        <div class="content">
+          <ul id="timeline" class="simple"></ul>
+          <div id="status" class="hint"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+  // ========== Utilities ==========
+  const rand = (n)=>Math.floor(Math.random()*n);
+  const choice = (arr)=>arr.length?arr[rand(arr.length)]:undefined;
+  const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+  const nowStr = ()=>{const d=new Date();const p=(n)=>String(n).padStart(2,'0');return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
+
+  // ========== World & Time ==========
+  class World {
+    constructor(width=20,height=12){
+      this.width=width; this.height=height;
+      this.tiles = Array.from({length:height}, (_,y)=>Array.from({length:width},(_,x)=>this.genTile(x,y)));
+      this.humans = [];
+      this.timeMinutes = 8*60; // 08:00
+    }
+    genTile(x,y){
+      const r=Math.random();
+      if(r<0.12) return 'water';
+      if(r<0.30) return 'forest';
+      if(r<0.36) return 'mount';
+      return 'grass';
+    }
+    tick(minutes=5){
+      this.timeMinutes = (this.timeMinutes + minutes) % (24*60);
+    }
+    get timeStr(){ const h=(this.timeMinutes/60|0), m=this.timeMinutes%60; return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}` }
+  }
+
+  // ========== Cognition ==========
+  class Cognition {
+    constructor(){
+      this.attention={focus:0.6,distraction:0.3,tag:null};
+      this.memory=[]; // {key,data,t}
+      this.language={known:['hello','trade','food','help','thanks','ok']};
+      this.reasoning={};
+      this.executive={plan:[],lastDecision:null};
+      this.perception={light:0.7,summary:'clear'};
+    }
+    focusOn(tag){this.attention.tag=tag; this.attention.focus=clamp(this.attention.focus+0.05,0,1); this.attention.distraction=clamp(this.attention.distraction-0.04,0,1)}
+    encode(key,data){this.memory.unshift({key,data,t:Date.now()}); if(this.memory.length>16) this.memory.pop()}
+    recall(key){return this.memory.find(m=>m.key===key)?.data||null}
+    speak(){return choice(this.language.known)||'...'}
+    reason(context){
+      const f=this.attention.focus - this.attention.distraction*0.5;
+      const noise=Math.random()*0.5; const score=f+noise;
+      const decision = score>0.65? 'proceed' : score>0.45? 'observe' : 'avoid';
+      this.executive.lastDecision=decision; return decision;
+    }
+    perceive(world,human){
+      const tile=world.tiles[human.y][human.x];
+      const light = 0.6 + 0.4*Math.cos((world.timeMinutes/60-12)/12*Math.PI);
+      this.perception.light=light;
+      this.perception.summary = `${tile}, ${(light>0.6)?'bright':'dim'} light`;
+      return this.perception.summary;
+    }
+  }
+
+  // ========== Human ==========
+  class Human {
+    constructor(name,x,y){
+      this.id=Math.random().toString(36).slice(2,8);
+      this.name=name; this.x=x; this.y=y;
+      this.energy=0.9; this.mood=0.6; this.story=[];
+      this.cog=new Cognition();
+    }
+    move(dx,dy,world){
+      this.x=clamp(this.x+dx,0,world.width-1);
+      this.y=clamp(this.y+dy,0,world.height-1);
+    }
+  }
+
+  // ========== UI Elements ==========
+  const elCanvas = document.getElementById('map');
+  const elMapWrap = document.getElementById('mapWrap');
+  const elHumans = document.getElementById('humans');
+  const elTimeline = document.getElementById('timeline');
+  const elStory = document.getElementById('story');
+  const elClock = document.getElementById('clock');
+  const elStatus = document.getElementById('status');
+  const elAdd = document.getElementById('btnAdd');
+  const elStart = document.getElementById('btnStart');
+  const elStop = document.getElementById('btnStop');
+  const elStep = document.getElementById('btnStep');
+  const elClear = document.getElementById('btnClear');
+  const elSelHuman = document.getElementById('selHuman');
+
+  const world = new World(20,12);
+  let selectedId = null;
+  let liveTimer = null;
+
+  // ========== Rendering ==========
+  function resizeCanvas(){
+    const rect = elMapWrap.getBoundingClientRect();
+    // keep aspect 20/12
+    const targetW = rect.width;
+    const targetH = targetW * 12/20;
+    elCanvas.width = Math.floor(targetW*2); // hi-dpi
+    elCanvas.height = Math.floor(targetH*2);
+    elCanvas.style.width = `${Math.floor(targetW)}px`;
+    elCanvas.style.height = `${Math.floor(targetH)}px`;
+    drawMap();
+  }
+
+  function drawMap(){
+    const ctx = elCanvas.getContext('2d');
+    const w=world.width, h=world.height;
+    ctx.clearRect(0,0,elCanvas.width,elCanvas.height);
+    const tw=elCanvas.width/w, th=elCanvas.height/h;
+    // tiles
+    for(let y=0;y<h;y++){
+      for(let x=0;x<w;x++){
+        const t=world.tiles[y][x];
+        if(t==='grass') ctx.fillStyle='#12361f';
+        else if(t==='water') ctx.fillStyle='#0c2746';
+        else if(t==='forest') ctx.fillStyle='#0e3a22';
+        else ctx.fillStyle='#3b3f47';
+        ctx.fillRect(x*tw,y*th,tw,th);
+      }
+    }
+    // grid subtle
+    ctx.strokeStyle='rgba(0,0,0,0.15)'; ctx.lineWidth=1;
+    for(let x=0;x<=w;x++){ctx.beginPath();ctx.moveTo(x*tw,0);ctx.lineTo(x*tw,h*th);ctx.stroke()}
+    for(let y=0;y<=h;y++){ctx.beginPath();ctx.moveTo(0,y*th);ctx.lineTo(w*tw,y*th);ctx.stroke()}
+
+    // humans
+    for(const hm of world.humans){
+      const cx=(hm.x+0.5)*tw, cy=(hm.y+0.5)*th;
+      ctx.beginPath();
+      ctx.arc(cx,cy,Math.min(tw,th)*0.25,0,Math.PI*2);
+      ctx.fillStyle = hm.id===selectedId? '#7cc0ff' : '#58a6ff';
+      ctx.strokeStyle='#0a3d71'; ctx.lineWidth=2;
+      ctx.fill(); ctx.stroke();
+    }
+  }
+
+  function renderClock(){ elClock.textContent = world.timeStr }
+
+  function renderHumans(){
+    elHumans.innerHTML='';
+    elSelHuman.innerHTML='';
+    world.humans.forEach(h=>{
+      const li=document.createElement('li'); li.className='item';
+      const name=document.createElement('div'); name.textContent=h.name;
+      const meta=document.createElement('div'); meta.className='meta'; meta.textContent=`(${h.x},${h.y}) • energy ${(h.energy*100|0)}%`;
+      const btn=document.createElement('button'); btn.textContent='Select'; btn.onclick=()=>selectHuman(h.id);
+      li.append(name,meta,btn); elHumans.appendChild(li);
+      const opt=document.createElement('option'); opt.value=h.id; opt.textContent=h.name; elSelHuman.appendChild(opt);
+    });
+    if(selectedId){ elSelHuman.value = selectedId }
+  }
+
+  function renderStory(h){ elStory.textContent = (h?.story||[]).join('\n') || 'No events yet.' }
+
+  function addTimeline(text, cls){
+    const li=document.createElement('li'); li.className='item';
+    const left=document.createElement('div'); left.textContent=text;
+    const right=document.createElement('div'); right.className='meta'; right.textContent=nowStr();
+    if(cls){ left.classList.add(cls) }
+    li.append(left,right); elTimeline.prepend(li);
+    // keep last 200
+    while(elTimeline.children.length>200){ elTimeline.removeChild(elTimeline.lastChild) }
+  }
+
+  function setStatus(text, level=''){ elStatus.textContent=text; elStatus.className='hint '+(level||'') }
+
+  // ========== Selection ==========
+  function selectHuman(id){
+    selectedId = id;
+    const h=world.humans.find(x=>x.id===id);
+    renderHumans(); renderStory(h); drawMap();
+    if(h){ setStatus(`Selected ${h.name} at (${h.x},${h.y}).`, 'ok') }
+  }
+
+  // ========== Live Action ==========
+  const PHYSICAL=['walks','runs','jumps','climbs','crawls','swims','dances','stretches','punches the air','kicks a pebble','throws a stick','catches breath','hugs a friend','waves','balances','squats','kneels','tiptoes','explores'];
+  const SENSORY=['looks around','listens to the wind','smells the air','tastes a sample','touches texture','feels temperature','feels pressure','senses vibration','checks colors','tests night vision'];
+  const COGNITIVE=['thinks','plans','decides','analyzes','solves a problem','imagines','creates','innovates','reads signs','writes notes','memorizes','focuses','shifts attention','multitasks','studies'];
+  const EMO=['laughs','cries','calms down','meditates','cheers up','encourages self','feels grateful','reflects','hopes'];
+  const BIO=['eats','drinks','sleeps','heals','breathes','warms up','cools down','forages','hunts'];
+  const COMM=['talks','tells a story','negotiates','debates','teaches','learns from others','messages','draws','performs','sings together'];
+  const SOCIAL=['befriends','shares','trades','leads','follows','cooperates','competes','parents','joins a group','hosts a gathering'];
+  const WORLD=['starts a festival','starts a market','starts school','starts a workday','forms an alliance','declares a truce','resolves a conflict','aids others','volunteers','plants trees','researches'];
+
+  function actionTick(){
+    try{
+      if(!selectedId){ setStatus('No human selected. Auto-selecting first if available…','warn'); if(world.humans[0]) selectHuman(world.humans[0].id); else return }
+      const h = world.humans.find(x=>x.id===selectedId); if(!h){ setStatus('Selected human missing.','bad'); return }
+      const env = h.cog.perceive(world,h);
+      h.cog.focusOn('task');
+      const recalled = h.cog.recall('trade')? 'a past trade' : 'nothing specific';
+      const phrase = h.cog.speak();
+      const decision = h.cog.reason({env});
+
+      // choose combined actions
+      const phys=choice(PHYSICAL), sens=choice(SENSORY), cog=choice(COGNITIVE), emo=choice(EMO), bio=choice(BIO), comm=choice(COMM), soc=choice(SOCIAL), wrld=choice(WORLD);
+
+      // movement
+      let dx=0,dy=0; if(decision==='proceed'){ dx=choice([1,0,-1]); dy=choice([1,0,-1]) } else if(decision==='avoid'){ dx=choice([-1,0,1]); dy=choice([-1,0,1]) }
+      h.move(dx,dy,world);
+
+      // energy/mood
+      h.energy=clamp(h.energy-(0.015+Math.random()*0.02),0,1);
+      if(['eats','drinks','sleeps'].includes(bio)) h.energy=clamp(h.energy+0.1,0,1);
+      h.mood=clamp(h.mood+(Math.random()*0.08-0.04),0,1);
+
+      // memory
+      h.cog.encode('lastAction',{phys,sens,cog,loc:[h.x,h.y]});
+      if(Math.random()<0.25) h.cog.encode('trade',{coins:rand(5),t:Date.now()});
+
+      const line=`[${world.timeStr}] ${h.name} perceives ${env}; focuses on a task; recalls ${recalled}; reasons to ${decision}. Then ${phys}, ${sens}, and ${cog}; ${emo}. Biologically ${bio}. Communicates and ${comm}, socially ${soc}, and ${wrld}. Says "${phrase}". Loc (${h.x},${h.y}). Energy ${(h.energy*100|0)}%.`;
+      addTimeline(line);
+      h.story.push(line); if(h.story.length>200) h.story.shift();
+      if(h.id===selectedId) renderStory(h);
+
+      world.tick(5);
+      renderClock();
+      drawMap();
+      setStatus('Live action tick ok.','ok');
+    }catch(err){
+      console.error(err);
+      addTimeline(`Error: ${err.message||err}`, 'bad');
+      setStatus('An error occurred (see timeline).','bad');
+    }
+  }
+
+  // ========== Wire Up ==========
+  elAdd.onclick = ()=>{
+    const name = `Human ${world.humans.length+1}`;
+    const h = new Human(name, rand(world.width), rand(world.height));
+    world.humans.push(h);
+    renderHumans(); drawMap();
+    if(!selectedId) selectHuman(h.id);
+    addTimeline(`Added ${h.name} at (${h.x},${h.y}).`, 'ok');
+  };
+
+  elSelHuman.onchange = (e)=> selectHuman(e.target.value);
+
+  elStart.onclick = ()=>{
+    if(liveTimer) return;
+    actionTick(); // immediate feedback
+    liveTimer = setInterval(actionTick, 5000);
+    elStart.disabled=true; elStop.disabled=false; setStatus('Live action started.','ok');
+  };
+
+  elStop.onclick = ()=>{
+    if(liveTimer){ clearInterval(liveTimer); liveTimer=null }
+    elStart.disabled=false; elStop.disabled=true; setStatus('Live action stopped.','warn');
+  };
+
+  elStep.onclick = ()=>{ actionTick() };
+
+  elClear.onclick = ()=>{ elTimeline.innerHTML=''; setStatus('Timeline cleared.','warn') };
+
+  window.addEventListener('resize', ()=>{ resizeCanvas() });
+
+  // ========== Boot ==========
+  function boot(){
+    resizeCanvas();
+    renderClock();
+    renderHumans();
+    // auto add first human for convenience
+    const h=new Human('Human 1', rand(world.width), rand(world.height));
+    world.humans.push(h);
+    renderHumans(); selectHuman(h.id); drawMap();
+    addTimeline(`Boot: ${h.name} placed at (${h.x},${h.y}).`, 'ok');
+  }
+
+  boot();
+  </script>
+</body>
+</html>
