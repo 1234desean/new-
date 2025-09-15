@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Life Simulator – Minimal Working Live Action</title>
+  <style>
+    :root{--bg:#0d1117;--panel:#161b22;--text:#c9d1d9;--muted:#8b949e;--accent:#58a6ff;--border:#30363d;--good:#2ea043;--warn:#d29922;--bad:#f85149}
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,Helvetica Neue,Arial}
+    #app{display:flex;flex-direction:column;min-height:100vh}
+    header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border);background:#0f141a}
+    .brand{display:flex;flex-direction:column}
+    .brand .t{font-weight:700}
+    .brand .s{color:var(--muted);font-size:12px}
+    .controls{display:flex;gap:8px;justify-content:center}
+    button,select{background:var(--panel);color:var(--text);border:1px solid var(--border);padding:6px 10px;border-radius:6px;cursor:pointer}
+    button:hover{border-color:var(--accent)}
+    main{display:grid;grid-template-columns:1fr 360px 420px;gap:12px;padding:12px;flex:1}
+    .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+    .card h3{margin:0;padding:10px 12px;border-bottom:1px solid var(--border);font-size:14px}
+    .card .content{padding:10px;overflow:auto}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .muted{color:var(--muted)}
+    /* Map */
+    #map{position:relative;aspect-ratio:20/12;width:100%;background:#0b0f14;border:1px solid var(--border);border-radius:8px}
+    .tile{position:absolute;border:1px solid #111;opacity:.9}
+    .human{position:absolute;width:12px;height:12px;border-radius:50%;background:var(--accent);border:1px solid #0a3d71;transform:translate(-50%,-50%)}
+    .legend{display:flex;gap:8px;margin-top:8px;color:var(--muted);font-size:12px}
+    .dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;border:1px solid var(--border)}
+    .grass{background:#1f6f3f}
+    .water{background:#1f4f7f}
+    .forest{background:#195d32}
+    .mount{background:#6b6f78}
+    /* Lists */
+    ul.simple{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+    .item{display:flex;justify-content:space-between;align-items:center;background:#0f141a;border:1px solid var(--border);border-radius:8px;padding:6px}
+    .item .meta{font-size:12px;color:var(--muted)}
+    .log{white-space:pre-wrap}
+    .clock{justify-self:end;color:var(--muted);font-size:12px}
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <span class="t">Life Simulator</span>
+        <span class="s">Minimal working build • Add human • Live action every 5s</span>
+      </div>
+      <div class="controls">
+        <button id="btnAdd">Add Human</button>
+        <button id="btnStart">Start Live Action</button>
+        <button id="btnStop" disabled>Stop Live Action</button>
+        <button id="btnClear">Clear Timeline</button>
+        <select id="selHuman"></select>
+      </div>
+      <div class="clock" id="clock">--:--</div>
+    </header>
+    <main>
+      <section class="card">
+        <h3>World Map</h3>
+        <div class="content">
+          <div id="map"></div>
+          <div class="legend">
+            <span><span class="dot grass"></span>Grass</span>
+            <span><span class="dot water"></span>Water</span>
+            <span><span class="dot forest"></span>Forest</span>
+            <span><span class="dot mount"></span>Mountain</span>
+            <span><span class="dot" style="background:var(--accent)"></span>Human</span>
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        <h3>Humans</h3>
+        <div class="content">
+          <ul id="humans" class="simple"></ul>
+          <h3>Selected Human – Story Log</h3>
+          <div id="story" class="log muted">No human yet. Click "Add Human".</div>
+        </div>
+      </section>
+      <section class="card">
+        <h3>Timeline</h3>
+        <div class="content">
+          <ul id="timeline" class="simple"></ul>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script>
+  // Utilities
+  const rand = (n)=>Math.floor(Math.random()*n);
+  const choice = (arr)=>arr[rand(arr.length)];
+  const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+  function nowClock(){const d=new Date();const p=(n)=>String(n).padStart(2,'0');return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
+
+  // World
+  class World{
+    constructor(w=20,h=12){
+      this.width=w;this.height=h;
+      this.tiles=Array.from({length:h},(_,y)=>Array.from({length:w},(_,x)=>this.genTile(x,y)));
+      this.humans=[];
+      this.timeMinutes=8*60; // start 08:00
+      this.interval=null;
+    }
+    genTile(x,y){
+      const r=Math.random();
+      if(r<0.1) return 'water';
+      if(r<0.25) return 'forest';
+      if(r<0.3) return 'mount';
+      return 'grass';
+    }
+    tick(minutes=5){
+      this.timeMinutes=(this.timeMinutes+minutes)% (24*60);
+    }
+    get timeStr(){const h=Math.floor(this.timeMinutes/60),m=this.timeMinutes%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`}
+  }
+
+  // Cognition (minimal but functional)
+  class Cognition{
+    constructor(){
+      this.attention={focus:0.6,distraction:0.3,tag:null};
+      this.memory=[]; // {key,data,t}
+      this.language={knownPhrases:['hello','trade','food','help','thanks']};
+      this.reasoning={bias:'neutral'};
+      this.executive={plan:[],lastDecision:null};
+      this.perception={noise:0.2,light:0.7,summary:'clear'};
+    }
+    focusOn(tag){this.attention.tag=tag;this.attention.focus=clamp(this.attention.focus+0.05,0,1);this.attention.distraction=clamp(this.attention.distraction-0.05,0,1)}
+    encode(key,data){this.memory.unshift({key,data,t:Date.now()});if(this.memory.length>8)this.memory.pop()}
+    recall(key){return this.memory.find(m=>m.key===key)?.data||null}
+    speak(){return choice(this.language.knownPhrases)}
+    reason(context){
+      const f=this.attention.focus-(this.attention.distraction*0.5);
+      const score=f+Math.random()*0.5;
+      const decision= score>0.6? 'proceed': (score>0.4? 'wait':'avoid');
+      this.executive.lastDecision=decision;return decision;
+    }
+    perceive(world,human){
+      const tile=world.tiles[human.y][human.x];
+      const light=0.5+0.5*Math.cos((world.timeMinutes/60-12)/12*Math.PI);
+      this.perception.light=light;this.perception.summary = `${tile}, light ${(light>0.6)?'bright':'dim'}`;
+      return this.perception.summary;
+    }
+  }
+
+  class Human{
+    constructor(name,x,y){
+      this.id=Math.random().toString(36).slice(2,8);
+      this.name=name;this.x=x;this.y=y;this.energy=0.8;this.mood=0.6;this.story=[];this.cog=new Cognition();
+    }
+    move(dx,dy,world){
+      this.x=clamp(this.x+dx,0,world.width-1);
+      this.y=clamp(this.y+dy,0,world.height-1);
+    }
+  }
+
+  // Renderer
+  const elMap=document.getElementById('map');
+  const elHumans=document.getElementById('humans');
+  const elTimeline=document.getElementById('timeline');
+  const elSelHuman=document.getElementById('selHuman');
+  const elStory=document.getElementById('story');
+  const elClock=document.getElementById('clock');
+  const elAdd=document.getElementById('btnAdd');
+  const elStart=document.getElementById('btnStart');
+  const elStop=document.getElementById('btnStop');
+  const elClear=document.getElementById('btnClear');
+
+  const world=new World(20,12);
+  let selectedId=null;let liveTimer=null;
+
+  function renderClock(){elClock.textContent=`${world.timeStr}`}
+  setInterval(()=>{renderClock()},1000);
+
+  function renderMap(){
+    elMap.innerHTML='';
+    const w=world.width,h=world.height;
+    const rect=elMap.getBoundingClientRect();
+    const tw=rect.width/w, th=rect.height/h;
+    for(let y=0;y<h;y++){
+      for(let x=0;x<w;x++){
+        const d=document.createElement('div');
+        d.className='tile';
+        d.style.left=`${x*tw}px`; d.style.top=`${y*th}px`;
+        d.style.width=`${tw}px`; d.style.height=`${th}px`;
+        const t=world.tiles[y][x];
+        if(t==='grass') d.style.background='#12361f';
+        if(t==='water') d.style.background='#0c2746';
+        if(t==='forest') d.style.background='#0e3a22';
+        if(t==='mount') d.style.background='#3b3f47';
+        elMap.appendChild(d);
+      }
+    }
+    // Humans
+    for(const hmn of world.humans){
+      const p=document.createElement('div');
+      p.className='human';
+      p.style.left=`${(hmn.x+0.5)*tw}px`;
+      p.style.top=`${(hmn.y+0.5)*th}px`;
+      p.title=hmn.name;
+      if(hmn.id===selectedId){p.style.background='#7cc0ff'}
+      elMap.appendChild(p);
+    }
+  }
+
+  function renderHumans(){
+    elHumans.innerHTML='';
+    elSelHuman.innerHTML='';
+    world.humans.forEach(h=>{
+      const li=document.createElement('li'); li.className='item';
+      const left=document.createElement('div'); left.textContent=h.name;
+      const meta=document.createElement('div'); meta.className='meta'; meta.textContent=`(${h.x},${h.y}) energy ${(h.energy*100|0)}%`;
+      const btn=document.createElement('button'); btn.textContent='Select'; btn.onclick=()=>selectHuman(h.id);
+      li.append(left,meta,btn); elHumans.appendChild(li);
+      const opt=document.createElement('option'); opt.value=h.id; opt.textContent=h.name; elSelHuman.appendChild(opt);
+    });
+    if(selectedId){elSelHuman.value=selectedId}
+  }
+
+  function selectHuman(id){
+    selectedId=id; renderHumans(); renderMap();
+    const h=world.humans.find(x=>x.id===id);
+    if(h){elStory.textContent=h.story.join('\n')||'(no story yet)'}
+  }
+
+  function addTimeline(text){
+    const li=document.createElement('li'); li.className='item';
+    const left=document.createElement('div'); left.textContent=text;
+    const meta=document.createElement('div'); meta.className='meta'; meta.textContent=nowClock();
+    li.append(left,meta); elTimeline.prepend(li);
+  }
+
+  function appendStory(h,text){
+    h.story.push(text); if(h.story.length>100) h.story.shift();
+    if(h.id===selectedId){elStory.textContent=h.story.join('\n')}
+  }
+
+  // Live Action generator (every 5s)
+  const PHYSICAL=['walks','runs','jumps','climbs','crawls','swims','dances','stretches','punches the air','kicks a pebble','throws a stick','catches breath','hugs a friend','waves','balances on a rock','squats','kneels','tiptoes','explores'];
+  const SENSORY=['looks around','listens to the wind','smells the air','tastes a sample','touches the texture','feels temperature','feels pressure','senses vibration','checks colors','tests night vision'];
+  const COGNITIVE=['thinks','plans','decides','analyzes','solves a problem','imagines','creates','innovates','reads signs','writes notes','memorizes','focuses','shifts attention','multitasks','studies'];
+  const EMO=['laughs','cries','calms down','meditates','cheers up','encourages self','feels grateful','reflects','hopes'];
+  const BIO=['eats','drinks','sleeps','heals','breathes','warms up','cools down','forages','hunts'];
+  const COMM=['talks','tells a story','negotiates','debates','teaches','learns from others','messages','draws','performs','sings together'];
+  const SOCIAL=['befriends','shares','trades','leads','follows','cooperates','competes','parents','joins a group','hosts a gathering'];
+  const WORLD=['starts a festival','starts a market','starts school','starts a workday','forms an alliance','declares a truce','resolves a conflict','aids others','volunteers','plants trees','researches'];
+
+  function liveActionTick(){
+    if(!selectedId){return}
+    const h=world.humans.find(x=>x.id===selectedId); if(!h) return;
+    // Perceive environment
+    const env=h.cog.perceive(world,h);
+    h.cog.focusOn('task');
+    const recallTrade=h.cog.recall('trade');
+    const phrase=h.cog.speak();
+    const decision=h.cog.reason({env});
+    // Choose actions
+    const phys=choice(PHYSICAL), sens=choice(SENSORY), cog=choice(COGNITIVE);
+    const emo=choice(EMO), bio=choice(BIO), comm=choice(COMM), soc=choice(SOCIAL), wrld=choice(WORLD);
+    // Move a bit according to decision
+    let dx=0,dy=0; if(decision==='proceed'){dx=choice([1,-1,0]);dy=choice([1,-1,0])}
+    h.move(dx,dy,world);
+    // Energy/mood tweaks
+    h.energy=clamp(h.energy-(0.02+Math.random()*0.02),0,1);
+    if(bio==='eats'||bio==='drinks'||emo==='calms down') h.energy=clamp(h.energy+0.1,0,1);
+    h.mood=clamp(h.mood+(Math.random()*0.1-0.05),0,1);
+    // Encode memory
+    h.cog.encode('lastAction',{phys,sens,cog,loc:[h.x,h.y]});
+    if(Math.random()<0.2) h.cog.encode('trade',{coins:rand(5),t:Date.now()});
+
+    const line = `[${world.timeStr}] ${h.name} perceives ${env}; focuses on a task; recalls ${recallTrade? 'a past trade':'nothing specific'}; reasons to ${decision}. Then ${phys}, ${sens}, and ${cog}; ${emo}. Biologically ${bio}. Communicates and ${comm}, socially ${soc}, and ${wrld}. Speaks a phrase: "${phrase}". Location (${h.x},${h.y}). Energy ${(h.energy*100|0)}%.`;
+    addTimeline(line);
+    appendStory(h,line);
+    renderMap();
+    world.tick(5);
+  }
+
+  // Wire up UI
+  elAdd.onclick=()=>{
+    const name=`Human ${world.humans.length+1}`;
+    const x=rand(world.width), y=rand(world.height);
+    const h=new Human(name,x,y);
+    world.humans.push(h);
+    renderHumans(); renderMap();
+    if(!selectedId){selectHuman(h.id)}
+  };
+
+  elSelHuman.onchange=(e)=>selectHuman(e.target.value);
+
+  elStart.onclick=()=>{
+    if(liveTimer) return;
+    liveTimer=setInterval(liveActionTick,5000);
+    elStart.disabled=true; elStop.disabled=false;
+  };
+
+  elStop.onclick=()=>{
+    if(liveTimer){clearInterval(liveTimer); liveTimer=null}
+    elStart.disabled=false; elStop.disabled=true;
+  };
+
+  elClear.onclick=()=>{elTimeline.innerHTML=''};
+
+  // Initial render
+  renderMap(); renderHumans(); renderClock();
+  console.log('Self-test: script loaded and running.');
+  </script>
+</body>
+</html>
